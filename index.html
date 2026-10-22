@@ -288,6 +288,52 @@
     line-height:1;
   }
 
+  /* Botón "compartir" sobre cada foto/video: copia un link directo a
+     esa pieza en particular (ver copyShareLink / handleDeepLink en el
+     JS) — así se puede compartir una sola foto o video sin mandar todo
+     el sitio. */
+  .share-btn{
+    position:absolute; top:8px; right:8px;
+    width:30px; height:30px;
+    border-radius:50%;
+    background: rgba(10,10,10,0.55);
+    border: none;
+    display:flex; align-items:center; justify-content:center;
+    cursor:pointer;
+    padding:0;
+    z-index: 3;
+    transition: background .12s ease;
+  }
+  .share-btn:hover{ background: rgba(10,10,10,0.85); }
+  #lightbox .share-btn{ top: 22px; left: 26px; right: auto; width:36px; height:36px; }
+
+  #shareToast{
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(12px);
+    background: #0a0a0a;
+    color: #fff;
+    font-family: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+    font-size: 13px;
+    padding: 10px 18px;
+    border-radius: 6px;
+    opacity: 0;
+    pointer-events:none;
+    transition: opacity .2s ease, transform .2s ease;
+    z-index: 200;
+  }
+  #shareToast.show{ opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* Resalte temporal sobre la foto/video al que se llegó por un link
+     directo compartido, para que sea obvio cuál es entre todo el
+     mosaico. */
+  @keyframes shareFlash{
+    0%, 100% { box-shadow: 0 0 0 4px var(--c-amarillo) inset; }
+    50% { box-shadow: 0 0 0 0 transparent inset; }
+  }
+  .shared-highlight{ animation: shareFlash 0.9s ease-in-out 3; }
+
   footer{
     text-align:center;
     padding: 34px 20px 50px;
@@ -327,6 +373,9 @@
 
 <div id="lightbox">
   <span class="close" id="lightboxClose">&times;</span>
+  <button type="button" id="lightboxShare" class="share-btn" aria-label="Copiar enlace para compartir esta foto">
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M21 3 10 14"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg>
+  </button>
   <img id="lightboxImg" src="" alt="">
 </div>
 
@@ -780,6 +829,61 @@ function fillGridGaps(grid){
   }
 }
 
+// --- Compartir una foto o video en particular -------------------------
+// Cada foto y video tiene un id propio y estable en el HTML (p-<id de
+// Drive> o v-<id de Vimeo>), así que un link del tipo
+// https://portafolio.magsa.cc/#v-1225740661 apunta siempre a esa misma
+// pieza. El botón de compartir copia ese link; handleDeepLink (más
+// abajo, una vez que toda la página terminó de armarse) es lo que hace
+// que abrir ese link lleve directo a esa foto o video.
+function shareUrl(id){
+  return `${location.origin}${location.pathname}#${id}`;
+}
+let shareToastTimer = null;
+function showShareToast(msg){
+  let toast = document.getElementById('shareToast');
+  if (!toast){
+    toast = document.createElement('div');
+    toast.id = 'shareToast';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.classList.add('show');
+  clearTimeout(shareToastTimer);
+  shareToastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+}
+function fallbackCopy(text, done){
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); done(); } catch(e){ showShareToast(text); }
+  ta.remove();
+}
+function copyShareLink(id){
+  const url = shareUrl(id);
+  const done = () => showShareToast('Enlace copiado');
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(done).catch(() => fallbackCopy(url, done));
+  } else {
+    fallbackCopy(url, done);
+  }
+}
+function makeShareBtn(id){
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'share-btn';
+  btn.setAttribute('aria-label', 'Copiar enlace para compartir');
+  btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M21 3 10 14"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/></svg>';
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    copyShareLink(id);
+  });
+  return btn;
+}
+
 function renderGrid(section, cat, items){
   const grid = document.createElement('div');
   grid.className = 'mosaic';
@@ -787,14 +891,18 @@ function renderGrid(section, cat, items){
     if (item.type === 'photo'){
       const fig = document.createElement('figure');
       fig.className = `cell c-${item.size}`;
+      fig.id = `p-${item.id}`;
       fig.innerHTML = `<img loading="lazy" src="${imgUrl(item.id, 600)}" alt="${cat.title}">`;
-      fig.addEventListener('click', () => openLightbox(imgUrl(item.id, 1600)));
+      fig.addEventListener('click', () => openLightbox(imgUrl(item.id, 1600), fig.id));
+      fig.appendChild(makeShareBtn(fig.id));
       grid.appendChild(fig);
     } else if (item.type === 'video'){
       const div = document.createElement('div');
       div.className = `cell cell-video c-${item.size}`;
+      div.id = `v-${item.id}`;
       const posterBg = item.thumb ? `background-image:url('${item.thumb}');` : '';
       div.innerHTML = `<div class="video-poster" style="${posterBg}"></div><div class="video-click-layer"><span class="video-play-badge" aria-hidden="true"></span></div>`;
+      div.appendChild(makeShareBtn(div.id));
       grid.appendChild(div);
       wireVideoCell(div, item, cat);
     } else {
@@ -808,6 +916,11 @@ function renderGrid(section, cat, items){
   section.appendChild(grid);
   fillGridGaps(grid);
 }
+
+// Promesas de "esta sección ya terminó de armar su mosaico" — se usan
+// más abajo para saber cuándo es seguro buscar el elemento de un link
+// compartido (#p-... / #v-...) en el DOM.
+const categoryReadyPromises = [];
 
 CATEGORIES.forEach(cat => {
   // nav pill
@@ -840,7 +953,7 @@ CATEGORIES.forEach(cat => {
   // Mide la orientación real de cada foto (miniatura de Drive) y de
   // cada video (metadata de Vimeo vía oEmbed) antes de decidir qué
   // celdas pueden ser rectángulos verticales.
-  Promise.all([
+  const ready = Promise.all([
     Promise.all(cat.photos.map(id => measureOrientation(imgUrl(id, 200)))),
     Promise.all(cat.videos.map(ref => {
       const { id, h } = parseVimeoRef(ref);
@@ -850,6 +963,7 @@ CATEGORIES.forEach(cat => {
     const items = assignSizes(buildItems(cat, photoOrientations, videoOrientations));
     if (items.length) renderGrid(section, cat, items);
   });
+  categoryReadyPromises.push(ready);
 });
 
 // Resalta en el nav el pill de la sección que está a la vista (scrollspy):
@@ -883,17 +997,56 @@ CATEGORIES.forEach(cat => {
 // el mosaico, con el reproductor propio de Vimeo)
 const lightbox = document.getElementById('lightbox');
 const lightboxImg = document.getElementById('lightboxImg');
-function openLightbox(src){
+let lightboxCurrentId = null;
+function openLightbox(src, id){
   lightboxImg.src = src;
+  lightboxCurrentId = id || null;
   lightbox.classList.add('open');
 }
 function closeLightbox(){
   lightbox.classList.remove('open');
   lightboxImg.src = '';
+  lightboxCurrentId = null;
 }
 document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
+document.getElementById('lightboxShare').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (lightboxCurrentId) copyShareLink(lightboxCurrentId);
+});
 lightbox.addEventListener('click', (e) => { if (e.target === lightbox) closeLightbox(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLightbox(); });
+
+// --- Link directo a una foto o video compartido ------------------------
+// Si la URL llega con #p-<id de Drive> o #v-<id de Vimeo> (el mismo id
+// que copia el botón de compartir de esa celda), en cuanto todas las
+// secciones terminan de armar su mosaico se hace scroll directo a esa
+// pieza — si es foto, además se abre de una vez en el lightbox — y se
+// resalta un momento para que sea obvio cuál es dentro de todo el
+// mosaico. Así se puede compartir el link de UNA sola foto o video sin
+// mandar todo el sitio.
+function handleDeepLink(){
+  const id = location.hash.slice(1);
+  if (!id) return;
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'auto', block: 'center' });
+  el.classList.remove('shared-highlight');
+  // reinicia la animación aunque ya se hubiera disparado antes
+  void el.offsetWidth;
+  el.classList.add('shared-highlight');
+  setTimeout(() => el.classList.remove('shared-highlight'), 2800);
+  if (id.startsWith('p-')){
+    openLightbox(imgUrl(id.slice(2), 1600), id);
+  }
+  // Nota: los videos NO se reproducen automáticamente — algunos
+  // navegadores (sobre todo en celular) bloquean el autoplay con audio
+  // si no viene de un tap directo de la persona. Se deja scrolleado y
+  // resaltado, listo para darle play con el botón de siempre.
+}
+Promise.all(categoryReadyPromises).then(() => {
+  requestAnimationFrame(handleDeepLink);
+});
+window.addEventListener('hashchange', handleDeepLink);
 </script>
 
 </body>
