@@ -307,6 +307,63 @@
   .share-btn:hover{ background: rgba(10,10,10,0.85); }
   #lightbox .share-btn{ top: 22px; left: 26px; right: auto; width:36px; height:36px; }
 
+  /* Controles propios del video, activos solo una vez que ya se le dio
+     play (antes de eso solo existe la miniatura + botón de play): silenciar
+     y ver en pantalla completa. Mismo lenguaje visual que .share-btn. */
+  .video-controls{
+    position:absolute;
+    bottom:8px; right:8px;
+    display:flex;
+    gap:6px;
+    z-index: 3;
+  }
+  .video-controls button{
+    width:30px; height:30px;
+    border-radius:50%;
+    background: rgba(10,10,10,0.55);
+    border:none;
+    display:flex; align-items:center; justify-content:center;
+    cursor:pointer;
+    padding:0;
+    transition: background .12s ease;
+  }
+  .video-controls button:hover{ background: rgba(10,10,10,0.85); }
+
+  /* Botón para salir de pantalla completa: solo visible (vía :fullscreen)
+     cuando esta celda es el elemento que realmente está en pantalla
+     completa — ver enterFullscreen() en el JS. En navegadores donde eso
+     no es posible (iOS, que de momento solo soporta pantalla completa
+     nativa sobre <video>, no sobre un contenedor cualquiera) este botón
+     nunca se activa, pero el sistema pone su propio control de salida. */
+  .fs-close-btn{
+    position:absolute; top:8px; left:8px;
+    width:30px; height:30px;
+    border-radius:50%;
+    background: rgba(10,10,10,0.55);
+    border:none;
+    display:none;
+    align-items:center; justify-content:center;
+    cursor:pointer;
+    padding:0;
+    z-index:4;
+  }
+  .fs-close-btn:hover{ background: rgba(10,10,10,0.85); }
+  .cell-video:fullscreen .fs-close-btn,
+  .cell-video:-webkit-full-screen .fs-close-btn{ display:flex; }
+
+  /* Mientras la celda está en pantalla completa, el iframe debe llenar
+     toda la pantalla tal cual (con sus propias barras de letterbox si
+     no coincide la proporción) en vez de usar el recorte "cover" que se
+     calculó para encajar en la celda chica del mosaico. */
+  .cell-video:fullscreen,
+  .cell-video:-webkit-full-screen{ background:#000; }
+  .cell-video:fullscreen iframe,
+  .cell-video:-webkit-full-screen iframe{
+    position:absolute !important;
+    top:0 !important; left:0 !important;
+    width:100% !important; height:100% !important;
+  }
+
   #shareToast{
     position: fixed;
     bottom: 24px;
@@ -436,15 +493,98 @@ function videoCoverStyle(item){
 // en cualquier sección del sitio.
 const allPlayers = [];
 
+// Iconos (trazo, mismo lenguaje visual que el de compartir) para los
+// controles propios del video: silenciar/activar sonido y pantalla
+// completa.
+const ICON_VOLUME = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+const ICON_MUTE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
+const ICON_FULLSCREEN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+const ICON_CLOSE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
 function wireVideoCell(cellEl, item, cat){
   const layer = cellEl.querySelector('.video-click-layer');
   const poster = cellEl.querySelector('.video-poster');
   let player = null;
   let playing = false;
+  let muted = false;
+  let controlsEl = null;
+  let closeFsBtn = null;
   const setPlaying = (v) => {
     playing = v;
     layer.classList.toggle('is-playing', v);
   };
+  // Pide pantalla completa sobre la celda completa (video + nuestros
+  // propios botones) para que el botón de cerrar quede visible encima
+  // del video mientras está en pantalla completa — eso solo es posible
+  // si lo que entra a fullscreen es nuestro contenedor, no el iframe de
+  // Vimeo directamente (un iframe ajeno no puede "contener" un botón
+  // nuestro). Si el navegador no lo permite (iOS todavía no soporta
+  // pantalla completa nativa sobre un <div>/<iframe> cualquiera, solo
+  // sobre <video>), se cae de vuelta a player.requestFullscreen() del
+  // SDK de Vimeo, que sí funciona en iPhone — ahí se pierde nuestro
+  // botón propio, pero el sistema operativo pone su propio control para
+  // salir de pantalla completa.
+  function enterFullscreen(){
+    const req = cellEl.requestFullscreen || cellEl.webkitRequestFullscreen;
+    if (req){
+      const p = req.call(cellEl);
+      if (p && typeof p.then === 'function'){
+        p.catch(() => { player.requestFullscreen().catch(() => {}); });
+      }
+    } else {
+      player.requestFullscreen().catch(() => {});
+    }
+  }
+  function exitFullscreenAny(){
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    if (player) player.exitFullscreen().catch(() => {});
+  }
+  function buildControls(){
+    controlsEl = document.createElement('div');
+    controlsEl.className = 'video-controls';
+
+    const muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.setAttribute('aria-label', 'Silenciar video');
+    muteBtn.innerHTML = ICON_VOLUME;
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!player) return;
+      muted = !muted;
+      player.setVolume(muted ? 0 : 1).catch(() => {});
+      muteBtn.innerHTML = muted ? ICON_MUTE : ICON_VOLUME;
+      muteBtn.setAttribute('aria-label', muted ? 'Activar sonido' : 'Silenciar video');
+    });
+
+    const fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.setAttribute('aria-label', 'Ver en pantalla completa');
+    fsBtn.innerHTML = ICON_FULLSCREEN;
+    fsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!player) return;
+      enterFullscreen();
+    });
+
+    controlsEl.appendChild(muteBtn);
+    controlsEl.appendChild(fsBtn);
+    cellEl.appendChild(controlsEl);
+
+    // Botón para cerrar pantalla completa: solo se muestra (vía CSS,
+    // ver .cell-video:fullscreen .fs-close-btn) mientras esta celda sea
+    // el elemento en pantalla completa.
+    closeFsBtn = document.createElement('button');
+    closeFsBtn.type = 'button';
+    closeFsBtn.className = 'fs-close-btn';
+    closeFsBtn.setAttribute('aria-label', 'Salir de pantalla completa');
+    closeFsBtn.innerHTML = ICON_CLOSE;
+    closeFsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      exitFullscreenAny();
+    });
+    cellEl.appendChild(closeFsBtn);
+  }
   function destroy(){
     if (player){
       try { player.unload(); } catch(e){}
@@ -452,6 +592,9 @@ function wireVideoCell(cellEl, item, cat){
     }
     const iframe = cellEl.querySelector('iframe');
     if (iframe) iframe.remove();
+    if (controlsEl){ controlsEl.remove(); controlsEl = null; }
+    if (closeFsBtn){ closeFsBtn.remove(); closeFsBtn = null; }
+    muted = false;
     if (poster) poster.style.display = '';
     setPlaying(false);
     const idx = allPlayers.indexOf(entry);
@@ -471,6 +614,7 @@ function wireVideoCell(cellEl, item, cat){
     iframe.title = `${cat.title} — video ${item.n}`;
     cellEl.insertBefore(iframe, poster);
     player = new Vimeo.Player(iframe);
+    buildControls();
     allPlayers.push(entry);
     player.on('play', () => {
       setPlaying(true);
